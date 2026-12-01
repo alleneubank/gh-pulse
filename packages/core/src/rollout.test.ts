@@ -6,6 +6,7 @@ import {
   type RolloutEntry,
   buildRolloutSection,
   judgeCitation,
+  parseRolloutSection,
   rolloutRef,
   parseExposure,
   productionReach,
@@ -368,8 +369,10 @@ describe('buildRolloutSection', () => {
       base_ref: 'main',
       head_ref: 'dev',
       merged_at: WEEK_START + 5 * DAY_MS,
-      promotion: { included: [10700, 10865, 10870], complete: true },
+      // 10871 is an issue a commit headline names; it has no pull request to cache.
+      promotion: { included: [10700, 10865, 10870, 10871], complete: true },
     })
+    const cached = new Set([10700, 10865, 10870, 10950])
     const section = buildRolloutSection({
       roles: DEFAULT_BRANCH_ROLES,
       surfaces: [],
@@ -387,6 +390,7 @@ describe('buildRolloutSection', () => {
         pr({ number: 10950, merged_at: WEEK_END - DAY_MS, body: '**Ships:** live on merge.' }),
       ],
       promotions: [promotion],
+      isCached: (_, number) => cached.has(number),
     })
 
     expect(section.promotions).toEqual([
@@ -394,8 +398,9 @@ describe('buildRolloutSection', () => {
         repo: 'acme-co/webapp',
         number: 10928,
         merged_at: WEEK_START + 5 * DAY_MS,
-        included: [10700, 10865, 10870],
+        included: [10700, 10865, 10870, 10871],
         complete: true,
+        unresolved: [10871],
       },
     ])
     expect(
@@ -405,5 +410,36 @@ describe('buildRolloutSection', () => {
       [10865, 10928, 'beta'],
       [10870, 10928, 'dark'],
     ])
+  })
+})
+
+describe('parseRolloutSection', () => {
+  const section = (promotion: Record<string, unknown>) => ({
+    branches: { production: ['main'], integration: ['dev'] },
+    promotions: [
+      {
+        repo: 'acme-co/webapp',
+        number: 7,
+        merged_at: 1,
+        included: [3, 4],
+        complete: true,
+        ...promotion,
+      },
+    ],
+    reached_production: [],
+  })
+
+  it('reads the carried numbers a promotion left unresolved', () => {
+    expect(parseRolloutSection(section({ unresolved: [4] })).promotions[0]?.unresolved).toEqual([4])
+  })
+
+  it('reads an archive written before unresolved numbers were recorded as not recorded', () => {
+    expect(parseRolloutSection(section({})).promotions[0]?.unresolved).toBeNull()
+  })
+
+  it('rejects unresolved entries that are not pull request numbers', () => {
+    expect(() => parseRolloutSection(section({ unresolved: ['4'] }))).toThrow(
+      'rollout.promotions[0].unresolved must be a list of pull request numbers',
+    )
   })
 })

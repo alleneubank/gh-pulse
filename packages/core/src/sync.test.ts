@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { GitHubClient } from './github'
 import type { Config } from './config'
-import type { RepoFullName, Timestamp } from './types'
+import type { ProgressEvent, PullRequest, RepoFullName, Timestamp } from './types'
 import { Cache } from './cache'
 import { syncRepos } from './sync'
 
@@ -382,7 +382,157 @@ class CommitGapGitHub {
   }
 }
 
+/**
+ * A repository whose one merged promotion (#5) carries pull request #3 and names #4, which GitHub
+ * answers for as `carriedFailure` says.
+ */
+class PromotionGitHub {
+  constructor(
+    private readonly now: Timestamp,
+    private readonly carriedFailure: { status: number; message: string },
+  ) {}
+
+  async listPullRequestsPage(): Promise<[]> {
+    return []
+  }
+
+  async getPullRequest(_repo: RepoFullName, number: number): Promise<unknown> {
+    if (number === 4) {
+      throw Object.assign(new Error(`GitHub API request failed: ${this.carriedFailure.message}`), {
+        status: this.carriedFailure.status,
+      })
+    }
+    if (number !== 3) {
+      throw new Error(`Unexpected PR ${number}`)
+    }
+    const at = new Date(this.now - 2 * DAY_MS).toISOString()
+    return {
+      number,
+      title: 'feat: carried work',
+      body: null,
+      state: 'closed',
+      draft: false,
+      user: { login: 'alice' },
+      created_at: at,
+      updated_at: at,
+      merged_at: at,
+      closed_at: at,
+      additions: 1,
+      deletions: 0,
+      commits: 1,
+      requested_reviewers: [],
+      labels: [],
+      base: { ref: 'dev' },
+      head: { ref: 'feature' },
+    }
+  }
+
+  async listPullRequestCommits(
+    _repo: RepoFullName,
+    number: number,
+  ): Promise<Array<{ sha: string; commit: { message: string; author: { date: string } } }>> {
+    if (number !== 5) {
+      return []
+    }
+    const date = new Date(this.now - DAY_MS / 2).toISOString()
+    return [
+      { sha: 'a'.repeat(40), commit: { message: 'feat: carried work (#3)', author: { date } } },
+      {
+        sha: 'b'.repeat(40),
+        commit: { message: 'fix: issue fixed on dev (#4)', author: { date } },
+      },
+    ]
+  }
+
+  async listCommits(): Promise<[]> {
+    return []
+  }
+
+  async userExists(): Promise<boolean> {
+    return true
+  }
+}
+
+function mergedPromotion(now: Timestamp): PullRequest {
+  return {
+    repo: 'org/repo',
+    number: 5,
+    title: 'Promote dev to production',
+    body: null,
+    state: 'merged',
+    draft: false,
+    author: 'alice',
+    created_at: now - DAY_MS / 2,
+    updated_at: now - DAY_MS / 2,
+    merged_at: now - DAY_MS / 2,
+    closed_at: now - DAY_MS / 2,
+    additions: 2,
+    deletions: 0,
+    commits: 2,
+    requested_reviewers: [],
+    labels: [],
+    linked_issues: [],
+    base_ref: 'main',
+    head_ref: 'dev',
+  }
+}
+
 describe('syncRepos', () => {
+  it('skips a promoted number GitHub has no pull request for and records the promotion', async () => {
+    await withTempCache(async (cache, cachePath) => {
+      const now = Date.now()
+      const repo: RepoFullName = 'org/repo'
+      cache.upsertPullRequest(mergedPromotion(now), now)
+      const progress: ProgressEvent[] = []
+
+      await syncRepos({
+        repos: [repo],
+        cache,
+        github: new PromotionGitHub(now, {
+          status: 404,
+          message: 'Not Found',
+        }) as unknown as GitHubClient,
+        config: buildConfig(cachePath, { use_graphql: false, use_timeline: false }),
+        timeRange: buildTimeRange(now),
+        forceSync: true,
+        onProgress: (event) => progress.push(event),
+      })
+
+      expect(cache.getPullRequest(repo, 5)?.data.promotion).toEqual({
+        included: [3, 4],
+        complete: true,
+      })
+      expect(cache.getPullRequest(repo, 3)?.data.title).toBe('feat: carried work')
+      expect(cache.getPullRequest(repo, 4)).toBeNull()
+      expect(progress.map((event) => event.message)).toContain(
+        'Skipping org/repo#4: promotion #5 names it, but it is not a readable pull request (404)',
+      )
+    })
+  })
+
+  it('leaves a promotion unrecorded when a carried pull request fails to load', async () => {
+    await withTempCache(async (cache, cachePath) => {
+      const now = Date.now()
+      const repo: RepoFullName = 'org/repo'
+      cache.upsertPullRequest(mergedPromotion(now), now)
+
+      const sync = syncRepos({
+        repos: [repo],
+        cache,
+        github: new PromotionGitHub(now, {
+          status: 502,
+          message: 'Bad Gateway',
+        }) as unknown as GitHubClient,
+        config: buildConfig(cachePath, { use_graphql: false, use_timeline: false }),
+        timeRange: buildTimeRange(now),
+        forceSync: true,
+      })
+
+      await expect(sync).rejects.toThrow('Bad Gateway')
+      expect(cache.getPullRequest(repo, 5)?.data.promotion).toBeUndefined()
+    })
+  })
+
   it('skips repos synced within TTL unless forced', async () => {
     await withTempCache(async (cache, cachePath) => {
       const github = new CountingGitHub()

@@ -180,7 +180,9 @@ Team membership determined by configured strategy.
 5. **Rollout** (`rollout`): what reached production in the window and how it is exposed
    - `promotions`: merged promotion PRs (integration -> production branch) in the window, with the
      PR numbers their commit headlines name (`(#N)` or `Merge pull request #N`) and whether the
-     commit listing was complete (it caps at 250 commits)
+     commit listing was complete (it caps at 250 commits), plus `unresolved`: the named numbers
+     with no cached PR, such as an issue a headline names. Their rollout is missing from
+     `reached_production`
    - `reached_production`: team-authored, non-deploy PRs whose production arrival falls in the
      window, either merged straight into a production branch or carried by a promotion (`via`),
      including PRs merged in an earlier window
@@ -197,7 +199,9 @@ Team membership determined by configured strategy.
 
 Sync records each PR's base and head branch, lists each merged promotion's commits once, fetches
 carried PRs missing from the cache, and refetches in-window PRs cached before branches were
-recorded. Rollout data lives in the existing `pull_requests` JSON documents; no table changes.
+recorded. A carried number GitHub answers 404 for is skipped with a progress message, and the
+promotion is recorded only after its carried PRs are fetched, so any other failure retries on the
+next sync. Rollout data lives in the existing `pull_requests` JSON documents; no table changes.
 
 ### Executive Report (`--for=exec`)
 

@@ -322,6 +322,12 @@ export interface RolloutPromotion {
   merged_at: Timestamp
   included: PullRequestId[]
   complete: boolean
+  /**
+   * Included numbers with no cached pull request, such as an issue a commit headline names or a
+   * pull request GitHub would not return. Their rollout is not in `reached_production`. Null in
+   * archives written before this was recorded.
+   */
+  unresolved: PullRequestId[] | null
 }
 
 export interface RolloutEntry {
@@ -351,10 +357,14 @@ export interface RolloutInputs {
   candidates: readonly PullRequest[]
   /** Merged promotions in the covered repositories. */
   promotions: readonly PullRequest[]
+  /**
+   * Whether the cache holds this pull request. Without it, promotions record `unresolved` as null.
+   */
+  isCached?: (repo: string, number: PullRequestId) => boolean
 }
 
 export function buildRolloutSection(inputs: RolloutInputs): RolloutSection {
-  const { roles, window } = inputs
+  const { roles, window, isCached } = inputs
   const promotionsByRepo = new Map<string, PullRequest[]>()
   for (const promotion of inputs.promotions) {
     const list = promotionsByRepo.get(promotion.repo) ?? []
@@ -386,13 +396,18 @@ export function buildRolloutSection(inputs: RolloutInputs): RolloutSection {
       .filter(
         (pr) => pr.merged_at !== null && pr.merged_at >= window.start && pr.merged_at <= window.end,
       )
-      .map((pr) => ({
-        repo: pr.repo,
-        number: pr.number,
-        merged_at: pr.merged_at ?? 0,
-        included: pr.promotion?.included ?? [],
-        complete: pr.promotion?.complete ?? false,
-      }))
+      .map((pr) => {
+        const included = pr.promotion?.included ?? []
+        return {
+          repo: pr.repo,
+          number: pr.number,
+          merged_at: pr.merged_at ?? 0,
+          included,
+          complete: pr.promotion?.complete ?? false,
+          unresolved:
+            isCached === undefined ? null : included.filter((number) => !isCached(pr.repo, number)),
+        }
+      })
       .toSorted((a, b) => a.repo.localeCompare(b.repo) || a.number - b.number),
     reached_production: reached.toSorted(
       (a, b) => a.repo.localeCompare(b.repo) || a.number - b.number,
@@ -544,12 +559,20 @@ export function parseRolloutSection(value: unknown): RolloutSection {
         throw new Error(`${label}.included must be a list of pull request numbers`)
       }
       if (typeof record.complete !== 'boolean') throw new Error(`${label}.complete must be boolean`)
+      const unresolved = record.unresolved
+      if (
+        unresolved !== undefined &&
+        (!Array.isArray(unresolved) || !unresolved.every((number) => Number.isInteger(number)))
+      ) {
+        throw new Error(`${label}.unresolved must be a list of pull request numbers`)
+      }
       return {
         repo: stringField(record, 'repo', label),
         number: integerField(record, 'number', label),
         merged_at: integerField(record, 'merged_at', label),
         included: included as number[],
         complete: record.complete,
+        unresolved: unresolved === undefined ? null : (unresolved as number[]),
       }
     }),
     reached_production: section.reached_production.map((item, index) => {

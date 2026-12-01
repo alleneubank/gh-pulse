@@ -161,6 +161,7 @@ export function buildTeamReport(cache: Cache, options: TeamReportOptions): TeamR
     promotions: options.repos.flatMap((repo) =>
       cache.getPullRequests({ repo }).filter((pr) => isPromotion(pr, options.branchRoles)),
     ),
+    isCached: (repo, number) => cache.getPullRequest(repo, number) !== null,
   })
 
   const blockers = findBlockers(

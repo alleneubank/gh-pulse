@@ -8,6 +8,7 @@ import type {
   PullRequestListItem,
   PullRequestReview,
 } from './github'
+import { isNotFound } from './github'
 import type {
   Commit,
   CommitPushedEvent,
@@ -555,15 +556,26 @@ async function syncPromotions(repo: RepoFullName, options: SyncOptions): Promise
       included,
       complete: commits.length < PROMOTION_COMMITS_MAX && commits.length >= promotionPr.commits,
     }
-    cache.upsertPullRequest({ ...promotionPr, promotion }, now)
 
     const missing = included.filter((number) => cache.getPullRequest(repo, number) === null)
     await forEachSequential(missing, async (number) => {
-      const detail = await github.getPullRequest(repo, number)
+      // A headline's `(#N)` can name an issue rather than a pull request. The report lists every
+      // carried number left uncached, so skipping it here keeps the gap visible.
+      const detail = await github.getPullRequest(repo, number).catch((error: unknown) => {
+        if (!isNotFound(error)) throw error
+        options.onProgress?.({
+          phase: 'sync',
+          message: `Skipping ${repo}#${number}: promotion #${promotionPr.number} names it, but it is not a readable pull request (404)`,
+        })
+        return null
+      })
       if (detail !== null) {
         cache.upsertPullRequest(toPullRequest(repo, detail), now)
       }
     })
+    // Recorded last: a promotion is listed once, so recording it before its carried pull requests
+    // are cached would leave a failed fetch unretried.
+    cache.upsertPullRequest({ ...promotionPr, promotion }, now)
   })
 }
 
