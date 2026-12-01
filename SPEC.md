@@ -137,6 +137,7 @@ rollout:
   limited_surfaces: # Surfaces only part of the audience reaches; matched as a whole word in PR bodies
     - name: v2
       label: Closed beta
+      repos: [acme-co/webapp] # Optional globs; omit to match in every repo
 ```
 
 ## Reports
@@ -183,10 +184,16 @@ Team membership determined by configured strategy.
    - `reached_production`: team-authored, non-deploy PRs whose production arrival falls in the
      window, either merged straight into a production branch or carried by a promotion (`via`),
      including PRs merged in an earlier window
-   - `exposure` per entry, read from the PR body's `Ships:` line by conservative keyword rules:
-     `live`, `beta`, `flag` (with the flag name), `dark`, `internal`, or `unknown`, plus `gates`:
-     a closed-beta Ships line, every flag the body names, and every configured limited surface
-     the body names
+   - `exposure` per entry, read from the PR body's rollout statements (the `Ships:` line and the
+     rest of the Rollout section) by conservative keyword rules: `live`, `beta`, `flag` (with the
+     flag name), `dark`, `internal`, or `unknown`. A rollout statement that the change is off or
+     held in production, reaches staging only, or waits for a native store build reads `dark`,
+     with that statement as evidence, unless the Ships line already reads `dark` or `internal`.
+     A hold with a release condition (`until`, `pending`) does not count: production reach
+     already shows its promotion happened.
+   - `gates` per entry: a closed-beta Ships line, the flags the Ships line names (or, when it
+     claims a flag without naming one, the flags the body names), and every limited surface
+     configured for the PR's repo that the body names. Descriptive prose never adds a flag gate.
 
 Sync records each PR's base and head branch, lists each merged promotion's commits once, fetches
 carried PRs missing from the cache, and refetches in-window PRs cached before branches were

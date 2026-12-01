@@ -82,7 +82,13 @@ const RolloutSchema = z
     production_branches: z.array(z.string().min(1)).min(1).default(['main', 'master']),
     integration_branches: z.array(z.string().min(1)).default(['dev']),
     limited_surfaces: z
-      .array(z.object({ name: z.string().min(1), label: z.string().min(1) }))
+      .array(
+        z.object({
+          name: z.string().min(1),
+          label: z.string().min(1),
+          repos: z.array(z.string().min(1)).min(1).optional(),
+        }),
+      )
       .default([]),
   })
   .default({
