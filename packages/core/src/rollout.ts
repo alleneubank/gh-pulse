@@ -1,3 +1,4 @@
+import picomatch from 'picomatch'
 import type { PullRequest, PullRequestId, Timestamp } from './types'
 
 /**
@@ -7,7 +8,9 @@ import type { PullRequest, PullRequestId, Timestamp } from './types'
  * production at merge. One merged into an integration branch gets there through a promotion pull
  * request (integration -> production), whose commits name the pull requests they carry.
  *
- * Exposure is read from the author's `Ships:` line. The keyword rules below are deliberately
+ * Exposure is read from the author's rollout statements: the `Ships:` line and the rest of the
+ * body's Rollout section. Descriptive prose (what, how, evidence) never decides exposure, because
+ * it outlives the decisions a stack makes before merge. The keyword rules below are deliberately
  * conservative: wording they cannot place is `unknown`, and only `live`, `beta`, and `flag` may be
  * presented as reaching customers.
  */
@@ -28,12 +31,18 @@ export type ExposureKind = 'live' | 'beta' | 'flag' | 'dark' | 'internal' | 'unk
 
 /**
  * A product surface only part of the audience can reach (for example a v2 app in closed beta).
- * A pull request body that names the surface as a whole word is gated by it.
+ * A pull request body in one of the surface's repositories that names the surface as a whole word
+ * is gated by it.
  */
 export interface LimitedSurface {
   name: string
   /** Visible label for work on this surface, such as `Closed beta`. */
   label: string
+  /**
+   * Repository globs (`owner/repo`) that build the surface; absent means every repository. The
+   * same word elsewhere is usually a contract or API version, not this surface.
+   */
+  repos?: readonly string[] | undefined
 }
 
 /** One restriction on who sees a change. A change behind several gates reaches their overlap. */
@@ -42,7 +51,7 @@ export type Gate =
   | { kind: 'surface'; name: string; label: string }
   | { kind: 'flag'; flag: string }
 
-/** What the `Ships:` line says on its own. */
+/** What one rollout statement says on its own. */
 type ShipsReading =
   | { kind: 'live' | 'beta' | 'dark' | 'internal'; evidence: string }
   | { kind: 'flag'; flag: string; evidence: string }
@@ -71,26 +80,104 @@ export const PROMOTION_COMMITS_MAX = 250
 const SHIPS_LINE_RE = /^\s*(?:[-*]\s*)?\**\s*ships\s*:?\s*\**\s*:?\s*(?<text>.+)$/im
 const FLAG_RE = /`(?<flag>[a-z0-9_]+_enabled)`/i
 const FLAG_RE_GLOBAL = /`(?<flag>[a-z0-9_]+_enabled)`/gi
+const HEADING_RE = /^(?<marks>#{1,6})\s+(?<title>.*)$/
+const ROLLOUT_HEADING_RE = /^rollout\b/i
+/** A Ships line that says a flag confines the change, whether or not it names the flag. */
+const FLAG_CLAIM_RE = /\bflag(?:ged|s)?\b/i
+const NO_FLAG_RE = /\bno (?:\w+ )?flags?\b|\bwithout a flag\b|\bnot flagged\b/i
+
+/**
+ * Statements that the change does not reach production customers yet. They outrank every other
+ * reading, because authors write "live on merge" for the merge and then qualify where it lands.
+ */
+const PRODUCTION = String.raw`(?:production|mainnet)`
+/** One word between "production" and its state ("production route"), never "promotion". */
+const QUALIFIER = String.raw`(?: (?!promotion\b)\w+)?`
+/**
+ * A hold that names its release condition ("until", "pending") governs the promotion, and a
+ * recorded production reach shows that promotion happened.
+ */
+const UNCONDITIONAL = String.raw`(?![^.;]*\b(?:until|pending)\b)`
+
+/**
+ * Statements that the change does not reach production customers yet. They outrank every other
+ * reading, because authors write "live on merge" for the merge and then qualify where it lands.
+ */
+const NOT_IN_PRODUCTION_RE = new RegExp(
+  [
+    // Switched off in production: "off in production", "Staging and production are off",
+    // "The production route remains gated off".
+    String.raw`\b(?:off|disabled|dark) (?:in|on|for) ${PRODUCTION}\b`,
+    String.raw`\b${PRODUCTION}${QUALIFIER} (?:is|are|stays|remains) (?:off|disabled|gated off|dark)\b`,
+    String.raw`\bkeep ${PRODUCTION}${QUALIFIER} (?:off|disabled)\b`,
+    String.raw`\bno production user\b`,
+    // Held without a release condition: "Production stays on hold", "Hold production."
+    String.raw`(?:\b${PRODUCTION}${QUALIFIER} (?:is|are|stays|remains) (?:on hold|held)\b|\bhold ${PRODUCTION}\b(?! promotion)|\bkeep ${PRODUCTION}${QUALIFIER} on hold\b)${UNCONDITIONAL}`,
+    // Reaches staging only: "live on merge for staging", "staging only".
+    String.raw`\blive on merge (?:for|on|in|to) staging\b`,
+    String.raw`\bstaging only\b|\bonly (?:on|in|to) staging\b`,
+    // Waits for a native store release, so an over-the-air update cannot carry it.
+    String.raw`\b(?:requires|needs) a (?:native )?store (?:build|release)\b`,
+    String.raw`\bcannot ship (?:OTA|over the air)\b`,
+  ].join('|'),
+  'i',
+)
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+/** The lines under the body's Rollout heading, up to the next heading of the same or higher level. */
+function rolloutSectionLines(body: string): string[] {
+  const lines = body.split('\n')
+  const start = lines.findIndex((line) => {
+    const title = line.match(HEADING_RE)?.groups?.title
+    return title !== undefined && ROLLOUT_HEADING_RE.test(title)
+  })
+  if (start === -1) return []
+  const level = lines[start]!.match(HEADING_RE)!.groups!.marks!.length
+  const end = lines.findIndex((line, index) => {
+    const marks = line.match(HEADING_RE)?.groups?.marks
+    return index > start && marks !== undefined && marks.length <= level
+  })
+  return lines.slice(start + 1, end === -1 ? undefined : end)
+}
+
+function surfaceApplies(surface: LimitedSurface, repo: string | undefined): boolean {
+  if (surface.repos === undefined) return true
+  return repo !== undefined && picomatch([...surface.repos])(repo)
+}
+
 /**
- * Every gate the body states: a closed-beta Ships line, every flag named anywhere in the body,
- * and every configured limited surface the body names. Surfaces and flags are read from the whole
- * body because authors describe audience restrictions outside the Ships line.
+ * Every gate the rollout statements state: a closed-beta Ships line, the flags the Ships line
+ * names, and every limited surface of this repository the body names. A Ships line that claims a
+ * flag without naming it takes the flags the body names. Flags named only in descriptive prose are
+ * not gates: a stack routinely removes a flag before merge and leaves the prose behind.
  */
-function gatesOf(body: string, kind: ExposureKind, surfaces: readonly LimitedSurface[]): Gate[] {
+function gatesOf(
+  body: string,
+  repo: string | undefined,
+  ships: string | undefined,
+  kind: ExposureKind,
+  surfaces: readonly LimitedSurface[],
+): Gate[] {
   const gates: Gate[] = kind === 'beta' ? [{ kind: 'beta' }] : []
   for (const surface of surfaces) {
-    if (new RegExp(`\\b${escapeRegExp(surface.name)}\\b`, 'i').test(body)) {
+    if (
+      surfaceApplies(surface, repo) &&
+      new RegExp(`\\b${escapeRegExp(surface.name)}\\b`, 'i').test(body)
+    ) {
       gates.push({ kind: 'surface', name: surface.name, label: surface.label })
     }
   }
-  const flags = new Set(
-    [...body.matchAll(FLAG_RE_GLOBAL)].map((match) => match.groups!.flag!.toLowerCase()),
-  )
+  const named = [...(ships ?? '').matchAll(FLAG_RE_GLOBAL)]
+  const unnamedClaim =
+    named.length === 0 &&
+    ships !== undefined &&
+    FLAG_CLAIM_RE.test(ships) &&
+    !NO_FLAG_RE.test(ships)
+  const flagMatches = unnamedClaim ? [...body.matchAll(FLAG_RE_GLOBAL)] : named
+  const flags = new Set(flagMatches.map((match) => match.groups!.flag!.toLowerCase()))
   for (const flag of [...flags].toSorted()) gates.push({ kind: 'flag', flag })
   return gates
 }
@@ -114,28 +201,52 @@ const EXPOSURE_RULES: ReadonlyArray<{ kind: 'internal' | 'dark' | 'beta' | 'live
   { kind: 'live', re: /\blive on merge\b|\bon deploy\b|\bwith the worker deploy\b|\bOTA\b/i },
 ]
 
-/** Classify a pull request body's `Ships:` line and collect the gates its body states. */
-export function parseExposure(body: string | null, surfaces: readonly LimitedSurface[]): Exposure {
-  const text = body?.match(SHIPS_LINE_RE)?.groups?.text?.trim()
-  const shipsOnly = ((): ShipsReading => {
-    if (text === undefined || text.length === 0) {
-      return { kind: 'unknown', evidence: null }
-    }
-    const rule = EXPOSURE_RULES.find(({ re }) => re.test(text))
-    if (rule !== undefined && rule.kind !== 'live') {
-      return { kind: rule.kind, evidence: text }
-    }
-    // A live change confined to a flag is flag-gated, not live for everyone.
-    const flag = text.match(FLAG_RE)?.groups?.flag
-    if (flag !== undefined) {
-      return { kind: 'flag', flag, evidence: text }
-    }
-    if (rule !== undefined) {
-      return { kind: 'live', evidence: text }
-    }
-    return { kind: 'unknown', evidence: text }
-  })()
-  return { ...shipsOnly, gates: gatesOf(body ?? '', shipsOnly.kind, surfaces) }
+/** What the `Ships:` line says on its own. */
+function readShipsLine(text: string | undefined): ShipsReading {
+  if (text === undefined || text.length === 0) {
+    return { kind: 'unknown', evidence: null }
+  }
+  const rule = EXPOSURE_RULES.find(({ re }) => re.test(text))
+  if (rule !== undefined && rule.kind !== 'live') {
+    return { kind: rule.kind, evidence: text }
+  }
+  // A live change confined to a flag is flag-gated, not live for everyone.
+  const flag = text.match(FLAG_RE)?.groups?.flag
+  if (flag !== undefined) {
+    return { kind: 'flag', flag, evidence: text }
+  }
+  if (rule !== undefined) {
+    return { kind: 'live', evidence: text }
+  }
+  return { kind: 'unknown', evidence: text }
+}
+
+const LIST_MARKER_RE = /^\s*(?:[-*]|\d+\.)\s+/
+
+/**
+ * Classify a pull request's exposure from its rollout statements and collect the gates they state.
+ * A Ships line that already reads `internal` or `dark` keeps its own evidence; any other reading
+ * yields to a rollout statement that the change is not in front of production customers.
+ * `repo` (`owner/repo`) selects the limited surfaces scoped to repositories; without it, only
+ * unscoped surfaces apply.
+ */
+export function parseExposure(
+  pullRequestBody: string | null,
+  surfaces: readonly LimitedSurface[],
+  repo?: string,
+): Exposure {
+  const body = pullRequestBody ?? ''
+  const ships = body.match(SHIPS_LINE_RE)?.groups?.text?.trim()
+  const shipsReading = readShipsLine(ships)
+  const statements = [...(ships === undefined ? [] : [ships]), ...rolloutSectionLines(body)]
+  const notInProduction = statements.find((statement) => NOT_IN_PRODUCTION_RE.test(statement))
+  const reading: ShipsReading =
+    notInProduction !== undefined &&
+    shipsReading.kind !== 'internal' &&
+    shipsReading.kind !== 'dark'
+      ? { kind: 'dark', evidence: notInProduction.replace(LIST_MARKER_RE, '').trim() }
+      : shipsReading
+  return { ...reading, gates: gatesOf(body, repo, ships, shipsReading.kind, surfaces) }
 }
 
 const SQUASH_REF_RE = /\(#(?<number>\d+)\)\s*$/
@@ -265,7 +376,7 @@ export function buildRolloutSection(inputs: RolloutInputs): RolloutSection {
       merged_at: pr.merged_at ?? reach.at,
       production_at: reach.at,
       via: reach.via,
-      exposure: parseExposure(pr.body, inputs.surfaces),
+      exposure: parseExposure(pr.body, inputs.surfaces, pr.repo),
     })
   }
 

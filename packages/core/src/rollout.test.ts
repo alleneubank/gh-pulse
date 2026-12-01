@@ -116,19 +116,139 @@ describe('exposure gates', () => {
     expect(parseExposure('Bumps v20 of the SDK.', [V2]).gates).toEqual([])
   })
 
-  it('collects every flag the body names, not only the one in the Ships line', () => {
-    const body =
-      'Drawn only behind `rewards_roundups_enabled`.\n- **Ships:** behind `new_app_ui_enabled`.'
-    expect(parseExposure(body, []).gates).toEqual([
-      { kind: 'flag', flag: 'new_app_ui_enabled' },
-      { kind: 'flag', flag: 'rewards_roundups_enabled' },
-    ])
-  })
-
   it('records a closed-beta Ships line as a gate', () => {
     expect(parseExposure('- **Ships:** live for the closed beta.', []).gates).toEqual([
       { kind: 'beta' },
     ])
+  })
+
+  it('reads a surface only in the repositories configured to build it', () => {
+    const appOnly: LimitedSurface = { ...V2, repos: ['acme-co/webapp'] }
+    const body =
+      '- `bulkTransferVersion: "v2"` with a shared registry lane. Every client defaults to V3.\n\n## Rollout\n\n- **Ships:** live on merge.'
+    expect(parseExposure(body, [appOnly], 'acme-co/ledger').gates).toEqual([])
+    expect(parseExposure(body, [appOnly]).gates).toEqual([])
+    expect(parseExposure(body, [appOnly], 'acme-co/webapp').gates).toEqual([
+      { kind: 'surface', name: 'v2', label: 'Closed beta' },
+    ])
+  })
+
+  it('ignores a flag named only in prose the stack left behind', () => {
+    const body = [
+      '## What',
+      '',
+      'Settings gain a "QR payments" switch. All of it appears only when `qr_pay_roundups_enabled` is on.',
+      '',
+      '## Rollout',
+      '',
+      '- **Ships:** live on merge for everyone with round-ups on.',
+      '',
+      '## Risk',
+      '',
+      'Live on merge for everyone with round-ups on; there is no flag.',
+    ].join('\n')
+    expect(parseExposure(body, [])).toMatchObject({ kind: 'live', gates: [] })
+  })
+
+  it('ignores a flag the Rollout section names as an ordering dependency', () => {
+    const body = [
+      '## Rollout',
+      '',
+      '- **Ships:** live on merge, but inert: the QR pass finds no orders with an offer until #101.',
+      '- **Order and dependencies:** Must be on the production worker before `qr_pay_roundups_enabled` is turned on for anyone.',
+    ].join('\n')
+    expect(parseExposure(body, []).gates).toEqual([])
+  })
+
+  it('takes the flag from the body when the Ships line claims one without naming it', () => {
+    const body = [
+      '## Rollout',
+      '',
+      '- **Ships:** live on merge, inside the flagged popup.',
+      '',
+      '## Evidence',
+      '',
+      'The localnet answers `send_connect_evm_enabled` from `FEATURE_FLAGS`.',
+    ].join('\n')
+    expect(parseExposure(body, [])).toMatchObject({
+      kind: 'live',
+      gates: [{ kind: 'flag', flag: 'send_connect_evm_enabled' }],
+    })
+    const noFlag = body.replace('inside the flagged popup', 'no flag of its own')
+    expect(parseExposure(noFlag, []).gates).toEqual([])
+  })
+})
+
+describe('exposure outside production', () => {
+  // Rollout statements from merged pull request bodies that say the change is not with customers.
+  it.each([
+    [
+      'off in production behind a rollout flag',
+      '## Rollout\n\n- **Ships:** live on merge, behind the social recovery rollout flag, which is off in production.',
+      'live on merge, behind the social recovery rollout flag, which is off in production.',
+    ],
+    [
+      'staging only',
+      '## Rollout\n\n- **Ships:** live on merge for staging, where social recovery is on. Production pins no recovery module, so the new schedule does not register there.',
+      'live on merge for staging, where social recovery is on. Production pins no recovery module, so the new schedule does not register there.',
+    ],
+    [
+      'pending a native store build',
+      '## Rollout\n\n- **Ships:** live on merge (to `dev` / staging web; mobile requires a native store build on `main`)',
+      'live on merge (to `dev` / staging web; mobile requires a native store build on `main`)',
+    ],
+    [
+      'held in production',
+      '## Rollout\n\nApply the policy after merge. Production stays on hold.',
+      'Apply the policy after merge. Production stays on hold.',
+    ],
+  ])('reads %s as dark', (_, body, evidence) => {
+    expect(parseExposure(body, [])).toEqual({ kind: 'dark', evidence, gates: [] })
+  })
+
+  it('lets a Rollout statement that production is off overrule the Ships line', () => {
+    const body = [
+      '## Rollout',
+      '',
+      'Staging and production are off. The pilot flag still applies.',
+      '',
+      '- **Ships** behind `member_onramp_enabled`. Apple Pay fee coverage defaults to 0%.',
+    ].join('\n')
+    expect(parseExposure(body, [])).toEqual({
+      kind: 'dark',
+      evidence: 'Staging and production are off. The pilot flag still applies.',
+      gates: [{ kind: 'flag', flag: 'member_onramp_enabled' }],
+    })
+  })
+
+  it('keeps the Ships evidence when the Ships line is already dark or internal', () => {
+    const body =
+      '## Rollout\n\n- **Ships:** tests only, no runtime effect.\n- Social recovery stays off in production.'
+    expect(parseExposure(body, [])).toMatchObject({
+      kind: 'internal',
+      evidence: 'tests only, no runtime effect.',
+    })
+  })
+
+  it.each([
+    'hold mainnet promotion until deployed eRPC attribution is verified on testnet.',
+    'Hold mainnet until the testnet drills (T1 to T7) pass and the human gives each mainnet go.',
+    'Keep production on hold pending staging verification.',
+  ])('treats a hold with a release condition as lifted by the promotion: %s', (hold) => {
+    const body = `## Rollout\n\n- **Ships:** live on merge.\n- **Environments:** ${hold}`
+    expect(parseExposure(body, []).kind).toBe('live')
+  })
+
+  it('leaves an over-the-air change live', () => {
+    const body =
+      '## Rollout\n\n- **Ships:** live on merge.\n- **Native:** unchanged, no store build required.'
+    expect(parseExposure(body, []).kind).toBe('live')
+  })
+
+  it('reads only the Rollout section, not other sections that mention production', () => {
+    const body =
+      '## Rollout\n\n- **Ships:** live on merge.\n\n## Rollback\n\nKeep production disabled while reverting.'
+    expect(parseExposure(body, []).kind).toBe('live')
   })
 })
 
