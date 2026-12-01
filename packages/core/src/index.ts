@@ -1,4 +1,4 @@
-export const VERSION = '1.5.1'
+export const VERSION = '1.6.0'
 
 export * from './types'
 export * from './config'
