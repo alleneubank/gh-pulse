@@ -1,5 +1,20 @@
 # @alleneubank/gh-pulse
 
+## 1.10.0
+
+### Minor Changes
+
+- 4e6a302: A promotion whose commit headline names an issue, or any number GitHub answers 404 for, no longer aborts the pull. The number is skipped with a progress message, and the team report lists it under `rollout.promotions[].unresolved`. A promotion is recorded only after its carried pull requests are fetched, so other failures are retried on the next sync.
+- 2868dc4: Rollout exposure is read from the PR's rollout statements. A Rollout section that says the change is off or held in production, reaches staging only, or waits for a native store build now reads `dark`. Flags named only in descriptive prose are no longer gates. Limited surfaces take an optional `repos` list so a contract or API version in another repo is not read as the surface.
+
+### Patch Changes
+
+- 3d9cbb6: A pull that spends the GitHub API quota now waits for the reset instead of failing. Concurrent requests share one wait of at most 65 minutes, and the CLI reports it on stderr every 5 minutes unless `--quiet` is set. A reset further away than that fails at once with its time. Previously Octokit slept inside the request until the request timeout cut it short.
+- Updated dependencies [4e6a302]
+- Updated dependencies [3d9cbb6]
+- Updated dependencies [2868dc4]
+  - @alleneubank/gh-pulse-core@1.6.0
+
 ## 1.9.1
 
 ### Patch Changes
