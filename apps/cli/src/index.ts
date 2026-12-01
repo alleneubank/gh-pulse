@@ -18,6 +18,7 @@ import {
 import pkg from '../package.json'
 import type {
   ProgressEvent,
+  RateLimitWait,
   Report,
   ReportInputs,
   Event,
@@ -138,7 +139,12 @@ interface CliOptions {
 export interface RunCliDeps {
   loadConfig: typeof loadConfig
   openCache: typeof Cache.open
-  createGitHubClient: (options: { token: string; cache: Cache; useEtags: boolean }) => GitHubClient
+  createGitHubClient: (options: {
+    token: string
+    cache: Cache
+    useEtags: boolean
+    onRateLimitWait?: (wait: RateLimitWait) => void
+  }) => GitHubClient
   resolveTarget: typeof resolveTarget
   resolveRepos: typeof resolveRepos
   syncRepos: typeof syncRepos
@@ -172,6 +178,7 @@ const DEFAULT_RUN_CLI_DEPS: RunCliDeps = {
       token: options.token,
       cache: options.cache,
       useEtags: options.useEtags,
+      ...(options.onRateLimitWait ? { onRateLimitWait: options.onRateLimitWait } : {}),
     }),
   resolveTarget,
   resolveRepos,
@@ -236,6 +243,8 @@ export async function runCli(
     token: config.github_token,
     cache,
     useEtags: config.cache.use_etags,
+    // Shown whenever progress is not silenced: a wait can last most of an hour.
+    ...(args.quiet ? {} : { onRateLimitWait: reportRateLimitWait }),
   })
 
   const target = await deps.resolveTarget(args.forTarget, github)
@@ -514,6 +523,13 @@ function parseArgs(argv: string[]): CliOptions {
   }
 
   return options
+}
+
+function reportRateLimitWait(wait: RateLimitWait): void {
+  const minutes = Math.ceil(wait.remainingMs / 60_000)
+  process.stderr.write(
+    `[rate-limit] GitHub API quota exhausted; waiting until ${new Date(wait.resetAt).toISOString()} (${minutes} min left)\n`,
+  )
 }
 
 function createProgressHandler(options: { verbose: boolean }): (event: ProgressEvent) => void {

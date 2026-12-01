@@ -567,14 +567,15 @@ PRs are linked to Linear issues using multiple methods (all applied, results mer
 
 ## Error Handling
 
-| Scenario                | Behavior                                                     |
-| ----------------------- | ------------------------------------------------------------ |
-| GitHub API rate limited | Retry with exponential backoff, use cached data if available |
-| Repo not found          | Fail with clear error message                                |
-| User not found          | Fail with clear error message                                |
-| Linear not configured   | Skip silently, no Linear data in reports                     |
-| Network error           | Retry 3x, then fail with cached data warning                 |
-| Invalid config          | Fail with validation error details                           |
+| Scenario               | Behavior                                                                                                                                  |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub API quota spent | Wait for the reset (at most 65 min, one shared wait), reporting progress on stderr every 5 min; fail at once if the reset is further away |
+| Secondary rate limit   | Retry once after GitHub's `retry-after`, then with exponential backoff                                                                    |
+| Repo not found         | Fail with clear error message                                                                                                             |
+| User not found         | Fail with clear error message                                                                                                             |
+| Linear not configured  | Skip silently, no Linear data in reports                                                                                                  |
+| Network error          | Retry 3x, then fail with cached data warning                                                                                              |
+| Invalid config         | Fail with validation error details                                                                                                        |
 
 ## PAT Scopes Required
 

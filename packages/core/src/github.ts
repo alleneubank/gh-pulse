@@ -7,6 +7,13 @@ const DEFAULT_TIMEOUT_MS = 20_000
 const DEFAULT_MAX_RETRIES = 3
 const DEFAULT_BASE_DELAY_MS = 500
 const GRAPHQL_PAGE_SIZE = 100
+/** GitHub's primary rate limit resets hourly, so a reset is never further away than this. */
+const RATE_LIMIT_WAIT_MS_MAX = 65 * 60_000
+/** Margin past the reported reset, which GitHub states in whole seconds. */
+const RATE_LIMIT_RESET_MARGIN_MS = 2_000
+const RATE_LIMIT_PROGRESS_INTERVAL_MS = 5 * 60_000
+/** Waits one request may sit through before its failure is reported. */
+const RATE_LIMIT_WAITS_MAX = 2
 
 const PULL_REQUEST_ACTIVITY_QUERY = `
   query PullRequestActivity(
@@ -84,12 +91,39 @@ const PULL_REQUEST_ACTIVITY_QUERY = `
   }
 `
 
+export interface Clock {
+  now(): number
+  sleep(ms: number): Promise<void>
+}
+
+const SYSTEM_CLOCK: Clock = { now: () => Date.now(), sleep: delay }
+
+/** Reported when the API quota is spent, then periodically until it resets. */
+export interface RateLimitWait {
+  /** Unix ms at which GitHub restores the quota. */
+  resetAt: number
+  remainingMs: number
+}
+
 export interface GitHubClientOptions {
   token: string
   timeoutMs?: number
   maxRetries?: number
   cache?: Cache
   useEtags?: boolean
+  onRateLimitWait?: (wait: RateLimitWait) => void
+  clock?: Clock
+  /** Transport for API requests; defaults to the global `fetch`. */
+  fetch?: typeof fetch
+}
+
+export class RateLimitExhaustedError extends Error {
+  constructor(readonly resetAt: number) {
+    super(
+      `GitHub API quota is exhausted until ${new Date(resetAt).toISOString()}, beyond the ${RATE_LIMIT_WAIT_MS_MAX / 60_000} minute wait limit`,
+    )
+    this.name = 'RateLimitExhaustedError'
+  }
 }
 
 export type PullRequestListItem =
@@ -188,13 +222,30 @@ export class GitHubClient {
   private readonly maxRetries: number
   private readonly cache: Cache | undefined
   private readonly useEtags: boolean
+  private readonly clock: Clock
+  private readonly onRateLimitWait: ((wait: RateLimitWait) => void) | undefined
+  /** The wait every request that meets an exhausted quota shares, so it is reported once. */
+  private resetWait: { resetAt: number; done: Promise<void> } | null = null
 
   constructor(options: GitHubClientOptions) {
-    this.octokit = new Octokit({ auth: options.token })
+    this.octokit = new Octokit({
+      auth: options.token,
+      throttle: {
+        // Octokit's throttler would sleep until the reset inside the request, where the request
+        // timeout cuts it short. Quota exhaustion is waited out in `withRetry` instead.
+        onRateLimit: () => false,
+        // Octokit's default: retry a secondary limit once.
+        onSecondaryRateLimit: (_retryAfter: number, options: { request: { retryCount: number } }) =>
+          options.request.retryCount === 0,
+      },
+      ...(options.fetch === undefined ? {} : { request: { fetch: options.fetch } }),
+    })
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES
     this.cache = options.cache
     this.useEtags = options.useEtags ?? true
+    this.clock = options.clock ?? SYSTEM_CLOCK
+    this.onRateLimitWait = options.onRateLimitWait
   }
 
   async getAuthenticatedUsername(): Promise<GitHubUsername> {
@@ -551,6 +602,7 @@ export class GitHubClient {
     options: { passthroughStatuses?: number[] } = {},
   ): Promise<T> {
     let lastError: unknown
+    let rateLimitWaits = 0
 
     const attemptRequest = async (attempt: number): Promise<T> => {
       if (attempt >= this.maxRetries) {
@@ -564,11 +616,18 @@ export class GitHubClient {
         if (status !== undefined && options.passthroughStatuses?.includes(status)) {
           throw error
         }
+        const resetAt = quotaResetAt(error)
+        if (resetAt !== null && rateLimitWaits < RATE_LIMIT_WAITS_MAX) {
+          // Waiting out the quota is not a failed attempt, so it leaves the retry budget alone.
+          rateLimitWaits += 1
+          await this.waitForReset(resetAt)
+          return attemptRequest(attempt)
+        }
         const retryAfter = await this.getRetryDelay(error, attempt)
         if (retryAfter === null) {
           throw wrapError(lastError, 'GitHub API request failed')
         }
-        await delay(retryAfter)
+        await this.clock.sleep(retryAfter)
         return attemptRequest(attempt + 1)
       }
     }
@@ -666,18 +725,34 @@ export class GitHubClient {
     })
   }
 
+  private waitForReset(resetAt: number): Promise<void> {
+    if (this.resetWait !== null && this.resetWait.resetAt >= resetAt) {
+      return this.resetWait.done
+    }
+    const done = this.sleepUntilReset(resetAt).finally(() => {
+      if (this.resetWait?.done === done) this.resetWait = null
+    })
+    this.resetWait = { resetAt, done }
+    return done
+  }
+
+  private async sleepUntilReset(resetAt: number): Promise<void> {
+    const until = resetAt + RATE_LIMIT_RESET_MARGIN_MS
+    if (until - this.clock.now() > RATE_LIMIT_WAIT_MS_MAX) {
+      throw new RateLimitExhaustedError(resetAt)
+    }
+    const reportsMax = Math.ceil(RATE_LIMIT_WAIT_MS_MAX / RATE_LIMIT_PROGRESS_INTERVAL_MS) + 1
+    for (let report = 0; report < reportsMax; report += 1) {
+      const remainingMs = until - this.clock.now()
+      if (remainingMs <= 0) return
+      this.onRateLimitWait?.({ resetAt, remainingMs })
+      // eslint-disable-next-line no-await-in-loop -- each report follows the previous sleep.
+      await this.clock.sleep(Math.min(remainingMs, RATE_LIMIT_PROGRESS_INTERVAL_MS))
+    }
+  }
+
   private async getRetryDelay(error: unknown, attempt: number): Promise<number | null> {
     const status = getStatus(error)
-    if (status === 403) {
-      const reset = getHeader(error, 'x-ratelimit-reset')
-      const remaining = getHeader(error, 'x-ratelimit-remaining')
-      if (remaining === '0' && reset) {
-        const resetMs = Number(reset) * 1000
-        const wait = Math.max(resetMs - Date.now(), DEFAULT_BASE_DELAY_MS)
-        return Math.min(wait, 60_000)
-      }
-    }
-
     if (status && status < 500 && status !== 429) {
       return null
     }
@@ -762,6 +837,15 @@ function getHeader(error: unknown, name: string): string | undefined {
     return value !== undefined && value !== null ? String(value) : undefined
   }
   return undefined
+}
+
+/** When an exhausted primary quota resets (Unix ms), or null if the error is something else. */
+function quotaResetAt(error: unknown): number | null {
+  const status = getStatus(error)
+  if (status !== 403 && status !== 429) return null
+  if (getHeader(error, 'x-ratelimit-remaining') !== '0') return null
+  const resetSeconds = Number(getHeader(error, 'x-ratelimit-reset'))
+  return Number.isInteger(resetSeconds) && resetSeconds > 0 ? resetSeconds * 1000 : null
 }
 
 function getResponseHeaders(
