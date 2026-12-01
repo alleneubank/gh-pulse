@@ -738,6 +738,11 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+/** Whether a request failed because GitHub has no such resource (HTTP 404). */
+export function isNotFound(error: unknown): boolean {
+  return getStatus(error) === 404
+}
+
 function getStatus(error: unknown): number | undefined {
   if (typeof error === 'object' && error && 'status' in error) {
     const status = (error as { status?: number }).status
