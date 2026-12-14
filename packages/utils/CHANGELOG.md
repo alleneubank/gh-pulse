@@ -1,5 +1,12 @@
 # @alleneubank/utils
 
+## 0.0.10
+
+### Patch Changes
+
+- Updated dependencies [3c4594e]
+  - @alleneubank/gh-pulse-core@1.7.0
+
 ## 0.0.9
 
 ### Patch Changes
