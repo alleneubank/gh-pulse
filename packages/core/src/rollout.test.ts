@@ -5,6 +5,7 @@ import {
   type LimitedSurface,
   type RolloutEntry,
   buildRolloutSection,
+  isPromotion,
   judgeCitation,
   parseRolloutSection,
   rolloutRef,
@@ -307,6 +308,31 @@ describe('promotedPullRequestNumbers', () => {
         'fix(localnet): duplicate headline (#10838)',
       ]),
     ).toEqual([10790, 10838, 10853])
+  })
+})
+
+describe('isPromotion', () => {
+  const pinnedHead = `promotion/production-${'c'.repeat(40)}`
+
+  it('counts a merge from a pinned branch once its commits show it carried pull requests', () => {
+    const pinned = pr({ number: 12336, base_ref: 'main', head_ref: pinnedHead })
+    expect(isPromotion(pinned, DEFAULT_BRANCH_ROLES)).toBe(false)
+    expect(
+      isPromotion(
+        { ...pinned, promotion: { included: [12263, 12305], complete: true } },
+        DEFAULT_BRANCH_ROLES,
+      ),
+    ).toBe(true)
+  })
+
+  it('does not count a production hotfix that carried nothing', () => {
+    const hotfix = pr({
+      number: 12435,
+      base_ref: 'main',
+      head_ref: 'bb/hotfix-main',
+      promotion: { included: [], complete: true },
+    })
+    expect(isPromotion(hotfix, DEFAULT_BRANCH_ROLES)).toBe(false)
   })
 })
 

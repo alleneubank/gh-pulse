@@ -154,7 +154,10 @@ export interface PullRequest {
   /** Target and source branches; absent on entries cached before branches were recorded. */
   base_ref?: string
   head_ref?: string
-  /** Set on merged promotion pull requests (integration -> production branch). */
+  /**
+   * Set once sync lists a production merge's commits: every merge from an integration branch, and
+   * in repositories that use one, every other production merge (empty `included` for a hotfix).
+   */
   promotion?: PromotionContents
 }
 

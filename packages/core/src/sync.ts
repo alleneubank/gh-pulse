@@ -32,7 +32,12 @@ import { computeGaps, isCovered } from './types'
 import { toCommitFromEvent } from './cache'
 import { dedupeAndSortUsernamesCaseInsensitive, resolveCoAuthors } from './co-authors'
 import { isDeployPr, isExcludedAuthor } from './filters'
-import { PROMOTION_COMMITS_MAX, isPromotion, promotedPullRequestNumbers } from './rollout'
+import {
+  PROMOTION_COMMITS_MAX,
+  needsPromotionListing,
+  promotedPullRequestNumbers,
+  usesIntegrationBranch,
+} from './rollout'
 
 // Branch-sync merges should not attribute feature work to the person who merged base into the PR.
 const MERGE_COMMIT_RE = /^Merge (pull request #\d+|branch '.+' into |remote-tracking branch )/
@@ -545,9 +550,11 @@ async function syncPromotions(repo: RepoFullName, options: SyncOptions): Promise
     }
   })
 
-  const pending = cache
-    .getPullRequests({ repo })
-    .filter((pr) => pr.promotion === undefined && mergedInWindow(pr) && isPromotion(pr, roles))
+  const cached = cache.getPullRequests({ repo })
+  const repoUsesIntegration = usesIntegrationBranch(cached, roles)
+  const pending = cached.filter(
+    (pr) => mergedInWindow(pr) && needsPromotionListing(pr, roles, repoUsesIntegration),
+  )
 
   await forEachSequential(pending, async (promotionPr) => {
     const commits = await github.listPullRequestCommits(repo, promotionPr.number)
