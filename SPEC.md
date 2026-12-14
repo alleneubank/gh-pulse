@@ -178,7 +178,7 @@ Team membership determined by configured strategy.
    - Lines changed
 4. **Blockers**: Stale and stuck PRs with owner and age
 5. **Rollout** (`rollout`): what reached production in the window and how it is exposed
-   - `promotions`: merged promotion PRs (integration -> production branch) in the window, with the
+   - `promotions`: merged promotion PRs in the window, with the
      PR numbers their commit headlines name (`(#N)` or `Merge pull request #N`) and whether the
      commit listing was complete (it caps at 250 commits), plus `unresolved`: the named numbers
      with no cached PR, such as an issue a headline names. Their rollout is missing from
@@ -196,6 +196,13 @@ Team membership determined by configured strategy.
    - `gates` per entry: a closed-beta Ships line, the flags the Ships line names (or, when it
      claims a flag without naming one, the flags the body names), and every limited surface
      configured for the PR's repo that the body names. Descriptive prose never adds a flag gate.
+
+A promotion is a PR merged into a production branch from an integration branch, or from any other
+branch when its commits name other PRs. The second form covers a promotion opened from a branch
+pinned to an integration revision (`promotion/production-<sha>`) and a hotfix that cherry-picks
+integration work. In a repository with any PR merged into an integration branch, sync therefore
+lists the commits of every in-window production merge once; a merge whose commits name no PR is
+a straight production merge.
 
 Sync records each PR's base and head branch, lists each merged promotion's commits once, fetches
 carried PRs missing from the cache, and refetches in-window PRs cached before branches were

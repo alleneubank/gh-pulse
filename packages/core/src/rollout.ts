@@ -265,13 +265,52 @@ export function promotedPullRequestNumbers(commitMessages: readonly string[]): P
   return [...numbers].toSorted((a, b) => a - b)
 }
 
+function isProductionMerge(pr: PullRequest, roles: BranchRoles): boolean {
+  return (
+    pr.state === 'merged' && pr.base_ref !== undefined && roles.production.includes(pr.base_ref)
+  )
+}
+
+function isFromIntegration(pr: PullRequest, roles: BranchRoles): boolean {
+  return pr.head_ref !== undefined && roles.integration.includes(pr.head_ref)
+}
+
+/** Whether any cached pull request of the repository merged into an integration branch. */
+export function usesIntegrationBranch(
+  pullRequests: readonly PullRequest[],
+  roles: BranchRoles,
+): boolean {
+  return pullRequests.some(
+    (pr) => pr.base_ref !== undefined && roles.integration.includes(pr.base_ref),
+  )
+}
+
+/**
+ * Whether sync should list this pull request's commits to learn what it carried. A merge into a
+ * production branch from an integration branch is a promotion. In a repository that uses an
+ * integration branch, any other production merge may be one too, opened from a branch pinned to an
+ * integration revision (`promotion/production-<sha>`); only its commits tell it from a hotfix.
+ */
+export function needsPromotionListing(
+  pr: PullRequest,
+  roles: BranchRoles,
+  repoUsesIntegration: boolean,
+): boolean {
+  return (
+    pr.promotion === undefined &&
+    isProductionMerge(pr, roles) &&
+    (isFromIntegration(pr, roles) || repoUsesIntegration)
+  )
+}
+
+/**
+ * A merged pull request into a production branch that promotes integration work: opened from an
+ * integration branch, or listed by sync and found to carry other pull requests.
+ */
 export function isPromotion(pr: PullRequest, roles: BranchRoles): boolean {
   return (
-    pr.state === 'merged' &&
-    pr.base_ref !== undefined &&
-    pr.head_ref !== undefined &&
-    roles.production.includes(pr.base_ref) &&
-    roles.integration.includes(pr.head_ref)
+    isProductionMerge(pr, roles) &&
+    (isFromIntegration(pr, roles) || (pr.promotion?.included.length ?? 0) > 0)
   )
 }
 

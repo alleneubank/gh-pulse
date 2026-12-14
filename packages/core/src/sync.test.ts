@@ -453,7 +453,7 @@ class PromotionGitHub {
   }
 }
 
-function mergedPromotion(now: Timestamp): PullRequest {
+function mergedPromotion(now: Timestamp, headRef = 'dev'): PullRequest {
   return {
     repo: 'org/repo',
     number: 5,
@@ -473,7 +473,7 @@ function mergedPromotion(now: Timestamp): PullRequest {
     labels: [],
     linked_issues: [],
     base_ref: 'main',
-    head_ref: 'dev',
+    head_ref: headRef,
   }
 }
 
@@ -507,6 +507,36 @@ describe('syncRepos', () => {
       expect(progress.map((event) => event.message)).toContain(
         'Skipping org/repo#4: promotion #5 names it, but it is not a readable pull request (404)',
       )
+    })
+  })
+
+  it('records a promotion opened from a branch pinned to an integration revision', async () => {
+    await withTempCache(async (cache, cachePath) => {
+      const now = Date.now()
+      const repo: RepoFullName = 'org/repo'
+      cache.upsertPullRequest(
+        { ...mergedPromotion(now), number: 2, base_ref: 'dev', head_ref: 'feature' },
+        now,
+      )
+      cache.upsertPullRequest(mergedPromotion(now, `promotion/production-${'c'.repeat(40)}`), now)
+
+      await syncRepos({
+        repos: [repo],
+        cache,
+        github: new PromotionGitHub(now, {
+          status: 404,
+          message: 'Not Found',
+        }) as unknown as GitHubClient,
+        config: buildConfig(cachePath, { use_graphql: false, use_timeline: false }),
+        timeRange: buildTimeRange(now),
+        forceSync: true,
+      })
+
+      expect(cache.getPullRequest(repo, 5)?.data.promotion).toEqual({
+        included: [3, 4],
+        complete: true,
+      })
+      expect(cache.getPullRequest(repo, 3)?.data.title).toBe('feat: carried work')
     })
   })
 
