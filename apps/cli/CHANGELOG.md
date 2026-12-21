@@ -1,5 +1,15 @@
 # @alleneubank/gh-pulse
 
+## 1.11.1
+
+### Patch Changes
+
+- d89ed58: Treat pull requests titled "Promotion N: ..." as deploys, like "promote ..." titles, so promotions no longer count as authored engineering. "Promotional" and "Promotions" titles still count as real work.
+- f6e1482: Count each pull request, commit and review once when the cache has been used in more than one timezone. Daily rollups from a second timezone no longer sit beside the first and double velocity and per-member totals; switching timezones now rebuilds the rollups from cached events.
+- Updated dependencies [d89ed58]
+- Updated dependencies [f6e1482]
+  - @alleneubank/gh-pulse-core@1.7.1
+
 ## 1.11.0
 
 ### Minor Changes
