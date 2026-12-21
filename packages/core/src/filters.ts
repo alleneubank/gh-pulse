@@ -1,13 +1,14 @@
 import type { GitHubUsername, PullRequest } from './types'
 
 // Anchors allow an optional leading bracket because gitops deploy bots title releases
-// "[deploy] ..." / "[release] ..." / "[promote] ...". A bare ^deploy anchor misses the
-// bracketed form and would count those manifest flips as authored engineering. \b keeps
-// "deployment"/"fix(deploy):" (real work) out.
+// "[deploy] ..." / "[release] ..." / "[promote] ...", and a bare ^deploy anchor would count
+// those manifest flips as authored engineering. People title promotions "Promotion 7: ... to
+// prod", so promote and promotion both match. \b keeps real work such as "deployment",
+// "fix(deploy):" and "Promotional banner" out.
 const DEPLOY_PR_PATTERNS: RegExp[] = [
   /^\[?\s*deploy\b/i,
   /^\[?\s*release\b/i,
-  /^\[?\s*promote\b/i,
+  /^\[?\s*promot(?:e|ion)\b/i,
   /version packages/i,
   /update.*manifests/i,
 ]

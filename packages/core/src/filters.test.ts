@@ -72,6 +72,18 @@ describe('isDeployPr', () => {
     expect(isDeployPr(buildPr({ title: 'promote: bridge stack' }))).toBe(true)
   })
 
+  it('returns true for numbered promotion PRs', () => {
+    expect(
+      isDeployPr(
+        buildPr({ title: 'Promotion 7: redacted permalinks render as plain text (#2197) to prod' }),
+      ),
+    ).toBe(true)
+    expect(isDeployPr(buildPr({ title: 'Promotion 5: dev to main (#2167, #2169)' }))).toBe(true)
+    expect(isDeployPr(buildPr({ title: '[promotion] dev to main' }))).toBe(true)
+    expect(isDeployPr(buildPr({ title: 'Promotional banner on the home screen' }))).toBe(false)
+    expect(isDeployPr(buildPr({ title: 'Promotions page shows expired offers' }))).toBe(false)
+  })
+
   it('returns false for non-deploy human PRs', () => {
     expect(isDeployPr(buildPr({ author: 'Mona-Lisa', title: 'feat: add shipped section' }))).toBe(
       false,
