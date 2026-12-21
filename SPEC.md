@@ -377,6 +377,7 @@ interface DailyReviewRollup {
 - Sync runs per kind: pull requests, events, commits (default branch), PR commits (head branches).
 - Commit counts include unmerged PR commits for all audiences; commits are deduped by `(repo, sha)`.
 - Daily rollups are built on demand (timezone-aware) and used by reports by default.
+- The cache holds daily rollups for one timezone at a time. A report in a different timezone discards all rollups and their coverage and rebuilds them from cached events, so no report reads days from two timezones.
 
 ## Time Semantics
 

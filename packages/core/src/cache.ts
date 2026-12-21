@@ -681,6 +681,8 @@ export class Cache {
       return
     }
 
+    this.useRollupTimeZone(options.timeZone)
+
     const rollupRange = {
       start: startOfDayFromTimestamp(options.timeRange.start, options.timeZone),
       end: endOfDayFromTimestamp(options.timeRange.end, options.timeZone),
@@ -1341,6 +1343,27 @@ export class Cache {
       "DELETE FROM coverage WHERE kind IN ('commits_pr', 'rollup_commits', 'rollup_activity')",
     )
     this.setMetaValue(markerKey, '1')
+  }
+
+  // Rollup rows are keyed by local day start, so rows from two time zones would both fall inside
+  // one report's range and count every event twice. The cache therefore holds rollups for a single
+  // time zone: switching zones discards them, along with their coverage, and they rebuild locally
+  // from cached events. A cache from before this rule has no recorded zone and is rebuilt once.
+  private useRollupTimeZone(timeZone: string): void {
+    const key = 'rollup_time_zone'
+    if (this.getMetaValue(key) === timeZone) {
+      return
+    }
+
+    this.db.transaction(() => {
+      for (const table of ['daily_commits', 'daily_prs', 'daily_reviews', 'daily_activity']) {
+        this.db.run(`DELETE FROM ${table}`)
+      }
+      this.db.run(
+        "DELETE FROM coverage WHERE kind IN ('rollup_commits', 'rollup_prs', 'rollup_reviews', 'rollup_activity')",
+      )
+      this.setMetaValue(key, timeZone)
+    })()
   }
 
   private getMetaValue(key: string): string | null {
