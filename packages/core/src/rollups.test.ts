@@ -265,3 +265,60 @@ describe('daily rollups', () => {
     })
   })
 })
+
+function mergedPullRequest(repo: RepoFullName, number: number, mergedAt: number): PullRequest {
+  return {
+    repo,
+    number,
+    title: `feat: merge ${number}`,
+    body: null,
+    state: 'merged',
+    draft: false,
+    author: 'alice',
+    created_at: mergedAt - 1000,
+    updated_at: mergedAt,
+    merged_at: mergedAt,
+    closed_at: null,
+    additions: 1,
+    deletions: 0,
+    commits: 1,
+    requested_reviewers: [],
+    labels: [],
+    linked_issues: [],
+  }
+}
+
+function recordMerge(cache: Cache, repo: RepoFullName, number: number, mergedAt: number): void {
+  cache.upsertPullRequest(mergedPullRequest(repo, number, mergedAt), mergedAt)
+  cache.insertEvent({
+    type: 'pr_merged',
+    repo,
+    pr_number: number,
+    merged_at: mergedAt,
+    merged_by: 'alice',
+  })
+}
+
+describe('daily rollups across time zones', () => {
+  it('counts each merge once, on its own day, after a sync between reports in two time zones', async () => {
+    await withTempCache(async (cache) => {
+      const repo: RepoFullName = 'org/repo'
+      const week = {
+        start: Date.parse('2026-12-14T00:00:00Z'),
+        end: Date.parse('2026-12-20T23:59:59.999Z'),
+      }
+
+      recordMerge(cache, repo, 1, Date.parse('2026-12-15T12:00:00Z'))
+      cache.ensureDailyRollups({ repos: [repo], timeRange: week, timeZone: 'America/Chicago' })
+
+      recordMerge(cache, repo, 2, Date.parse('2026-12-16T12:00:00Z'))
+      cache.ensureDailyRollups({ repos: [repo], timeRange: week, timeZone: 'UTC' })
+
+      const rows = cache.getDailyPrs({ repos: [repo], start: week.start, end: week.end })
+      expect(rows.map((row) => [row.day, row.day_start, row.merged])).toEqual([
+        ['2026-12-15', Date.parse('2026-12-15T00:00:00Z'), 1],
+        ['2026-12-16', Date.parse('2026-12-16T00:00:00Z'), 1],
+      ])
+    })
+  })
+})
